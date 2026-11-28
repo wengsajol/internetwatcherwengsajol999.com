@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Modem Watchdog Remote</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; padding: 20px; margin: 0; }
+    .card { background: #1e293b; padding: 24px; border-radius: 12px; width: 100%; max-width: 420px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); }
+    h2 { margin-top: 0; font-size: 1.25rem; border-bottom: 1px solid #334155; padding-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+    .row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #334155; font-size: 0.95rem; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: bold; }
+    .online { background: #166534; color: #bbf7d0; }
+    .offline { background: #991b1b; color: #fecaca; }
+    .warn { background: #854d0e; color: #fef08a; }
+    input { width: 100%; padding: 10px; margin: 6px 0 14px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: white; box-sizing: border-box; }
+    label { font-size: 0.85rem; color: #cbd5e1; }
+    .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+    button { padding: 12px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; color: white; transition: 0.2s; }
+    button:active { transform: scale(0.97); }
+    .btn-connect { background: #2563eb; width: 100%; }
+    .btn-reboot { background: #ea580c; grid-column: span 2; }
+    .btn-on { background: #16a34a; }
+    .btn-off { background: #dc2626; }
+    .btn-reset { background: #2563eb; grid-column: span 2; }
+    .btn-logout { background: #334155; padding: 5px 10px; font-size: 0.75rem; }
+    .log { font-size: 0.8rem; color: #94a3b8; margin-top: 15px; text-align: center; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<div class="card">
+  <!-- LOGIN VIEW -->
+  <div id="loginView">
+    <h2>🔐 Broker Login</h2>
+    <label>HiveMQ Cluster URL (Host only)</label>
+    <input type="text" id="hostInput" placeholder="xxxxxxxx.s1.eu.hivemq.cloud">
+    
+    <label>MQTT Username</label>
+    <input type="text" id="userInput" placeholder="esp8266_user">
+    
+    <label>MQTT Password</label>
+    <input type="password" id="passInput" placeholder="••••••••">
+
+    <label>Base Topic</label>
+    <input type="text" id="topicInput" value="watchdog/modem1">
+
+    <button class="btn-connect" onclick="saveAndConnect()">Connect to Watchdog</button>
+  </div>
+
+  <!-- DASHBOARD VIEW -->
+  <div id="dashView" class="hidden">
+    <h2>
+      <span>📡 Modem Watchdog</span>
+      <button class="btn-logout" onclick="logout()">Logout</button>
+    </h2>
+    
+    <div class="row">
+      <span>ESP8266 Device:</span>
+      <span id="devStatus" class="badge offline">Connecting...</span>
+    </div>
+    <div class="row">
+      <span>Internet Status:</span>
+      <span id="netStatus" class="badge offline">Unknown</span>
+    </div>
+    <div class="row">
+      <span>Modem Relay:</span>
+      <span id="relayStatus">-</span>
+    </div>
+    <div class="row">
+      <span>Ping Failures:</span>
+      <span id="failures">0 / 5</span>
+    </div>
+    <div class="row">
+      <span>Reboot Attempts:</span>
+      <span id="reboots">0 / 3</span>
+    </div>
+    <div class="row">
+      <span>Cooldown Mode:</span>
+      <span id="cooldown">Inactive</span>
+    </div>
+    <div class="row">
+      <span>Wi-Fi Signal (RSSI):</span>
+      <span id="rssi">- dBm</span>
+    </div>
+
+    <div class="btn-grid">
+      <button class="btn-reboot" onclick="sendCmd('REBOOT')">♻️ Force Reboot Modem</button>
+      <button class="btn-on" onclick="sendCmd('RELAY_ON')">⚡ Relay ON</button>
+      <button class="btn-off" onclick="sendCmd('RELAY_OFF')">🔌 Relay OFF</button>
+      <button class="btn-reset" onclick="sendCmd('RESET_COOLDOWN')">🔄 Reset Cooldown & Counters</button>
+    </div>
+
+    <div class="log" id="logMsg">Connecting to broker...</div>
+  </div>
+</div>
+
+<script>
+  let client = null;
+  let baseTopic = 'watchdog/modem1';
+
+  window.onload = () => {
+    const saved = JSON.parse(localStorage.getItem('wd_mqtt_cfg'));
+    if (saved && saved.host && saved.user && saved.pass) {
+      startMQTT(saved);
+    }
+  };
+
+  function saveAndConnect() {
+    const host = document.getElementById('hostInput').value.trim().replace(/^wss?:\/\//, '').replace(/\/.*$/, '');
+    const user = document.getElementById('userInput').value.trim();
+    const pass = document.getElementById('passInput').value;
+    const topic = document.getElementById('topicInput').value.trim() || 'watchdog/modem1';
+
+    if (!host || !user || !pass) {
+      alert('Paki-fill up ang Cluster URL, Username, at Password.');
+      return;
+    }
+
+    const cfg = { host, user, pass, topic };
+    localStorage.setItem('wd_mqtt_cfg', JSON.stringify(cfg));
+    startMQTT(cfg);
+  }
+
+  function logout() {
+    if (client) client.end();
+    localStorage.removeItem('wd_mqtt_cfg');
+    document.getElementById('dashView').classList.add('hidden');
+    document.getElementById('loginView').classList.remove('hidden');
+  }
+
+  function startMQTT(cfg) {
+    baseTopic = cfg.topic;
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('dashView').classList.remove('hidden');
+
+    const brokerUrl = `wss://${cfg.host}:8884/mqtt`;
+    client = mqtt.connect(brokerUrl, {
+      username: cfg.user,
+      password: cfg.pass,
+      clientId: 'WebDash-' + Math.random().toString(16).substr(2, 6),
+      reconnectPeriod: 3000
+    });
+
+    client.on('connect', () => {
+      document.getElementById('logMsg').innerText = 'Connected to MQTT Broker ✅';
+      client.subscribe(`${baseTopic}/status`);
+      client.subscribe(`${baseTopic}/availability`);
+      sendCmd('PING_NOW');
+    });
+
+    client.on('error', (err) => {
+      document.getElementById('logMsg').innerText = 'Connection Error: ' + err.message;
+    });
+
+    client.on('message', (topic, message) => {
+      const payload = message.toString();
+
+      if (topic === `${baseTopic}/availability`) {
+        const el = document.getElementById('devStatus');
+        el.innerText = payload === 'online' ? 'ONLINE' : 'OFFLINE';
+        el.className = payload === 'online' ? 'badge online' : 'badge offline';
+      }
+
+      if (topic === `${baseTopic}/status`) {
+        const data = JSON.parse(payload);
+        const netEl = document.getElementById('netStatus');
+        netEl.innerText = data.internet ? 'INTERNET OK' : 'NO INTERNET';
+        netEl.className = data.internet ? 'badge online' : 'badge offline';
+
+        document.getElementById('relayStatus').innerText = data.relay ? 'POWER ON ✅' : 'POWER OFF ❌';
+        document.getElementById('failures').innerText = `${data.failures} / 5`;
+        document.getElementById('reboots').innerText = `${data.reboots} / 3`;
+        document.getElementById('rssi').innerText = `${data.rssi} dBm`;
+
+        if (data.cooldown) {
+          const mins = Math.floor(data.cooldown_rem / 60);
+          const secs = data.cooldown_rem % 60;
+          document.getElementById('cooldown').innerHTML = `<span class="badge warn">ACTIVE (${mins}m ${secs}s)</span>`;
+        } else {
+          document.getElementById('cooldown').innerText = 'Inactive';
+        }
+
+        document.getElementById('logMsg').innerText = 'Last update: ' + new Date().toLocaleTimeString();
+      }
+    });
+  }
+
+  function sendCmd(command) {
+    if (!client || !client.connected) {
+      alert('Hindi pa nakakonekta sa broker.');
+      return;
+    }
+    if (command === 'REBOOT' || command === 'RELAY_OFF') {
+      if (!confirm(`Sigurado ka bang ipapadala ang "${command}"? Mapuputol ang internet pansamantala.`)) return;
+    }
+    client.publish(`${baseTopic}/cmd`, command);
+    document.getElementById('logMsg').innerText = `Sent command: ${command}`;
+  }
+</script>
+
+</body>
+</html>
